@@ -299,6 +299,40 @@ export const mapFilterIdsToName = (
   return sortByCountThenName(filtersMap)
 }
 
+/**
+ * Solr's keyword handler leaves out facet values with zero hits, so a selected
+ * value drops out of its facet once the other filters exclude it (e.g. targets
+ * Mars + investigation LRO). Keeps every selected value listed, at a count of 0
+ * when Solr didn't return it, so its checkbox and remove link stay visible.
+ * Selected values are listed first so they aren't lost in long lists.
+ */
+export const withSelectedFilters = (
+  options: FilterOption[],
+  selections: { topic: string }[] | undefined,
+  names?: IdentifierNameDoc[]
+): FilterOption[] => {
+  if (!selections || selections.length === 0) return options
+
+  const topics = selections.map(({ topic }) => topic)
+
+  const missing = topics
+    .filter((topic) => !options.some((option) => option.identifier === topic))
+    .map((topic) => {
+      const nameDoc = names?.find((name) => name.identifier[0] === topic.split('::')[0])
+
+      return {
+        name: nameDoc?.title?.[0] ?? topic,
+        identifier: topic,
+        count: '0'
+      }
+    })
+
+  const selected = options.filter((option) => topics.includes(option.identifier))
+  const unselected = options.filter((option) => !topics.includes(option.identifier))
+
+  return [...sortByCountThenName([...selected, ...missing]), ...unselected]
+}
+
 export const mapPageType = (ids: string[], searchResultFacets?: (number | string)[]) => {
   const filtersMap: FilterOption[] = []
   ids.forEach((id, index) => {

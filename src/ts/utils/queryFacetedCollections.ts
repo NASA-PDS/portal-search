@@ -16,7 +16,8 @@ import {
   mapFilterIdsToName,
   mapPageType,
   formatFilterQueries,
-  formatFacetFields
+  formatFacetFields,
+  withSelectedFilters
 } from './pds/searchUtils'
 import { IdentifierNameDoc } from '../../types/solrSearchResponse'
 
@@ -178,16 +179,29 @@ export const queryFacetedCollections = async (params: Params): Promise<QueryResu
   const instrumentNames: IdentifierNameDoc[] = formattedInstrumentsData.response.docs
   const targetNames: IdentifierNameDoc[] = formattedTargetsData.response.docs
 
-  const investigationFilterOptions = mapFilterIdsToName(
-    investigationFilterIds,
+  // Selected values that Solr no longer returns (zero hits) are added back so
+  // they can still be deselected
+  const selections = params as PdsCmrParams
+
+  const investigationFilterOptions = withSelectedFilters(
+    mapFilterIdsToName(investigationFilterIds, investigationNames),
+    selections.investigations,
     investigationNames
   )
-  const instrumentFilterOptions = mapFilterIdsToName(
-    instrumentFilterIds,
+  const instrumentFilterOptions = withSelectedFilters(
+    mapFilterIdsToName(instrumentFilterIds, instrumentNames),
+    selections.instruments,
     instrumentNames
   )
-  const targetFilterOptions = mapFilterIdsToName(targetFilterIds, targetNames)
-  const pageTypeFilterOptions = mapPageType(pageTypeFilterIds)
+  const targetFilterOptions = withSelectedFilters(
+    mapFilterIdsToName(targetFilterIds, targetNames),
+    selections.targets,
+    targetNames
+  )
+  const pageTypeFilterOptions = withSelectedFilters(
+    mapPageType(pageTypeFilterIds),
+    selections.page_types
+  )
 
   // Provide status / message / headers from the facets query unless collections failed
 
