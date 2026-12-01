@@ -246,12 +246,24 @@ export const organizeIdsByRefName = (
   return []
 }
 
+interface FilterOption {
+    name: string;
+    identifier: string;
+    count: string;
+}
+
+// Most hits first; equal counts fall back to the display name so the order is stable
+const sortByCountThenName = (filters: FilterOption[]) => filters.sort(
+  (left, right) => (Number(right.count) - Number(left.count))
+    || left.name.localeCompare(right.name)
+)
+
 export const mapFilterIdsToName = (
   ids: string[],
   names: IdentifierNameDoc[],
   searchResultFacets?: (number | string)[]
 ) => {
-  const filtersMap: { name: string; identifier: string, count: string }[] = []
+  const filtersMap: FilterOption[] = []
 
   ids.forEach((id, index) => {
     if (index % 2 === 0) {
@@ -284,11 +296,11 @@ export const mapFilterIdsToName = (
     }
   })
 
-  return filtersMap
+  return sortByCountThenName(filtersMap)
 }
 
 export const mapPageType = (ids: string[], searchResultFacets?: (number | string)[]) => {
-  const filtersMap: { name: string; identifier: string, count: string }[] = []
+  const filtersMap: FilterOption[] = []
   ids.forEach((id, index) => {
     if (index % 2 === 0) {
       let count = ids[index + 1]
@@ -310,7 +322,7 @@ export const mapPageType = (ids: string[], searchResultFacets?: (number | string
     }
   })
 
-  return filtersMap
+  return sortByCountThenName(filtersMap)
 }
 
 const getDocType = (doc: SearchResultDoc) => {
@@ -992,12 +1004,6 @@ export const convertPdsDataToAppData = (pdsData: SolrSearchResponse) => {
   }
 
   return data
-}
-
-interface FilterOption {
-    name: string;
-    identifier: string;
-    count: string;
 }
 
 interface PdsChild {

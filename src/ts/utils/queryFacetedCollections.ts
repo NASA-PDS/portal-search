@@ -119,7 +119,7 @@ export const queryFacetedCollections = async (params: Params): Promise<QueryResu
   // Facet counts use the same keyword and filters as the results, so selecting a
   // value narrows the other facets. Each facet excludes its own filter (tag/ex),
   // so a selected facet keeps listing its other values.
-  const facetCountsBaseUrl = 'https://pds.nasa.gov/services/search/search?wt=json&qt=keyword&rows=0&facet=on&facet.limit=-1'
+  const facetCountsBaseUrl = 'https://pds.nasa.gov/services/search/search?wt=json&qt=keyword&rows=0&facet=on&facet.limit=-1&facet.sort=count'
   const facetKeyword = keyword ? encodeURIComponent(keyword) : ''
   const facetCountsUrl = `${facetCountsBaseUrl}&q=${facetKeyword}${formatFacetFields()}${formattedQuery}`
 
