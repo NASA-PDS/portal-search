@@ -4,6 +4,7 @@ import {
   withSelectedFilters
 } from '../pds/searchUtils'
 import { PdsCmrParams } from '../../../types/global'
+import { IdentifierNameDoc } from '../../../types/solrSearchResponse'
 
 const MARS = 'urn:nasa:pds:context:target:planet.mars'
 const MOON = 'urn:nasa:pds:context:target:satellite.earth.moon'
@@ -11,30 +12,24 @@ const VENUS = 'urn:nasa:pds:context:target:planet.venus'
 const LRO = 'urn:nasa:pds:context:investigation:mission.lunar_reconnaissance_orbiter'
 const MRO = 'urn:nasa:pds:context:investigation:mission.mars_reconnaissance_orbiter'
 
+// Reference-data doc as the name lookups receive it; only identifier and title are read
+const nameDoc = (identifier: string, title: string): IdentifierNameDoc => ({
+  identifier: [identifier],
+  title: [title],
+  investigation_name: [],
+  instrument_name: [],
+  target_name: []
+})
+
 const targetNames = [
-  {
-    identifier: [MARS],
-    title: ['Mars']
-  },
-  {
-    identifier: [MOON],
-    title: ['Moon']
-  },
-  {
-    identifier: [VENUS],
-    title: ['Venus']
-  }
+  nameDoc(MARS, 'Mars'),
+  nameDoc(MOON, 'Moon'),
+  nameDoc(VENUS, 'Venus')
 ]
 
 const investigationNames = [
-  {
-    identifier: [LRO],
-    title: ['Lunar Reconnaissance Orbiter']
-  },
-  {
-    identifier: [MRO],
-    title: ['Mars Reconnaissance Orbiter']
-  }
+  nameDoc(LRO, 'Lunar Reconnaissance Orbiter'),
+  nameDoc(MRO, 'Mars Reconnaissance Orbiter')
 ]
 
 const childrenOf = (
