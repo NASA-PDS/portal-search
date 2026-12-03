@@ -4,6 +4,8 @@ This document explains how the search page builds its facets (Page Type, Investi
 
 It also covers how facet values are ordered and how selected values stay visible when they have no matches.
 
+The exact rules and their tests are in [solr-contract.md](solr-contract.md). Change that file first when changing this logic.
+
 Code:
 - `formatFilterQueries`, `formatFacetFields` and `FILTER_GROUPS` in `src/ts/utils/pds/searchUtils.ts`
 - `sortByCountThenName` and `withSelectedFilters` in `src/ts/utils/pds/searchUtils.ts`
