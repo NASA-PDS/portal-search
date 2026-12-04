@@ -131,7 +131,8 @@ describe('selected filters with zero matches', () => {
     expect(mars).toMatchObject({
       applied: true,
       count: '0',
-      links: { remove: `?&investigations[0][topic]=${LRO}&targets[0][topic]=${MOON}` }
+      // Links keep the selection order: targets were picked first (LINK-3)
+      links: { remove: `?&targets[0][topic]=${MOON}&investigations[0][topic]=${LRO}` }
     })
   })
 

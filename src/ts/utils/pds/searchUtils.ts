@@ -1057,94 +1057,199 @@ const checkIfAdded = (filterOption: FilterOption, topics: string[]) => {
   return isAdded
 }
 
+/**
+ * The faceted filter groups: the URL param holding the selections, the Solr
+ * field they filter on, the Solr tag used to exclude a group's filter while
+ * counting, and the data_class of the group's portal records (REQ-11). Tags
+ * match the Drupal home search URL keys (tar, inv, ins, ptype).
+ * See docs/solr-contract.md.
+ */
+export const FILTER_GROUPS = [
+  {
+    param: 'page_types',
+    field: 'page_type',
+    tag: 'ptype',
+    portalClass: null
+  },
+  {
+    param: 'investigations',
+    field: 'investigation_ref',
+    tag: 'inv',
+    portalClass: 'Investigation'
+  },
+  {
+    param: 'instruments',
+    field: 'instrument_ref',
+    tag: 'ins',
+    portalClass: 'Instrument'
+  },
+  {
+    param: 'targets',
+    field: 'target_ref',
+    tag: 'tar',
+    portalClass: 'Target'
+  }
+] as const
+
+export type FilterGroupParam = typeof FILTER_GROUPS[number]['param']
+
+const hasSelections = (cmrParams: PdsCmrParams, param: FilterGroupParam) => {
+  const selections = cmrParams[param]
+
+  return Array.isArray(selections) && selections.length > 0
+}
+
+/**
+ * The groups with selections, in the order they appear in the URL: the order
+ * in which the user first picked a value in each group (URL-4).
+ */
+export const selectionOrder = (cmrParams: PdsCmrParams): FilterGroupParam[] => {
+  const params: string[] = FILTER_GROUPS.map(({ param }) => param)
+
+  return Object.keys(cmrParams)
+    .filter((key): key is FilterGroupParam => params.includes(key))
+    .filter((param) => hasSelections(cmrParams, param))
+}
+
+/**
+ * The tags a frozen list excludes: the group's own, and those of every group
+ * selected after it (REQ-10). Undefined when the group has no selections.
+ */
+const frozenExcludeTags = (cmrParams: PdsCmrParams, param: FilterGroupParam) => {
+  const order = selectionOrder(cmrParams)
+  const position = order.indexOf(param)
+  if (position === -1) return undefined
+
+  return order
+    .slice(position)
+    .map((selected) => FILTER_GROUPS.find((group) => group.param === selected)!.tag)
+    .join(',')
+}
+
+const facetField = (localParams: string, field: string) => `&facet.field=${encodeURIComponent(`${localParams}${field}`)}`
+
+const generateFilterSubQuery = (topics: string[], filterName: string) => topics
+  .map((topic) => `${filterName}:"${topic}" OR identifier:"${topic}"`)
+  .join(' OR ')
+
+/**
+ * Builds one tagged filter query (&fq={!tag=...}...) per selected filter group.
+ * Values within a group are OR'd; groups are AND'd by Solr (one fq each).
+ * The tags let the facet requests leave a group's filter out (see
+ * formatFacetFields).
+ */
+export const formatFilterQueries = (cmrParams: PdsCmrParams) => {
+  let formattedFilterQueryString = ''
+
+  FILTER_GROUPS.forEach(({ param, field, tag }) => {
+    const selections = cmrParams[param]
+    if (!selections || selections.length === 0) return
+
+    const subQuery = generateFilterSubQuery(selections.map((item) => item.topic), field)
+    formattedFilterQueryString += `&fq=${encodeURIComponent(`{!tag=${tag}}${subQuery}`)}`
+  })
+
+  return formattedFilterQueryString
+}
+
+/**
+ * Builds the facet.field params for the facet request:
+ * - page type excludes only its own filter (REQ-7),
+ * - every other field is counted against every filter (REQ-9),
+ * - a group with selections also gets its frozen list, under the key
+ *   frozen.<field> (REQ-10).
+ */
+export const formatFacetFields = (cmrParams: PdsCmrParams) => FILTER_GROUPS
+  .map(({ param, field, tag }) => {
+    if (param === 'page_types') return facetField(`{!ex=${tag}}`, field)
+
+    const frozenTags = frozenExcludeTags(cmrParams, param)
+    const frozen = frozenTags ? facetField(`{!ex=${frozenTags} key=frozen.${field}}`, field) : ''
+
+    return `${facetField('', field)}${frozen}`
+  })
+  .join('')
+
+/**
+ * Builds the facet.field params for one portal request: portals counted by
+ * lid against every filter, plus the frozen list when the group has
+ * selections (REQ-11).
+ */
+export const formatPortalFacetFields = (cmrParams: PdsCmrParams, param: FilterGroupParam) => {
+  const frozenTags = frozenExcludeTags(cmrParams, param)
+  const frozen = frozenTags ? facetField(`{!ex=${frozenTags} key=frozen.lid}`, 'lid') : ''
+
+  return `${facetField('', 'lid')}${frozen}`
+}
+
+export interface SolrFacetResponse {
+  facet_counts?: {
+    facet_fields?: Record<string, (string | number)[]>
+  }
+}
+
+/**
+ * One facet list ([value, count, …]) from a Solr response, by field name or
+ * key. Empty when Solr didn't return it.
+ */
+export const facetValues = (response: SolrFacetResponse, name: string) => response
+  .facet_counts?.facet_fields?.[name] ?? []
+
+/**
+ * Adds Solr facet lists ([value, count, value, count, …]) together, value by
+ * value. Used to add portal counts to *_ref counts (LIST-7).
+ */
+export const mergeFacetCounts = (...lists: (string | number)[][]) => {
+  const counts = new Map<string, number>()
+
+  lists.forEach((list) => {
+    for (let index = 0; index < list.length; index += 2) {
+      const value = String(list[index])
+      counts.set(value, (counts.get(value) ?? 0) + Number(list[index + 1]))
+    }
+  })
+
+  return Array.from(counts).flat()
+}
+
+/**
+ * Builds the link a facet checkbox follows (section 4 of solr-contract.md).
+ * Groups keep their selection order (LINK-3); a group getting its first value
+ * goes last. Page type is single-select (LINK-5).
+ */
 const generateLinks = (
-  facetFilterType: string,
+  facetFilterType: FilterGroupParam,
   cmrParams: PdsCmrParams,
   facet: FilterOption,
   isAdded: boolean
 ) => {
-  let link = '?'
+  const groups = selectionOrder(cmrParams)
+  if (!groups.includes(facetFilterType)) groups.push(facetFilterType)
 
-  if (cmrParams.page_types) {
-    let index = 0
-    const topics = cmrParams.page_types.map((item) => item.topic)
+  const link = groups.map((param) => {
+    let topics = (cmrParams[param] ?? []).map((item) => item.topic)
 
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&page_types[${index}][topic]=${topic}`
-        index += 1
+    if (param === facetFilterType) {
+      if (isAdded) {
+        topics = topics.filter((topic) => topic !== facet.identifier)
+      } else if (param === 'page_types') {
+        topics = [facet.identifier]
+      } else {
+        topics = [...topics, facet.identifier]
       }
-    })
-
-    if (!isAdded && facetFilterType === 'page_types') {
-      link = `${link}&page_types[${index}][topic]=${facet.identifier}`
     }
-  } else if (facetFilterType === 'page_types') {
-    link = `${link}&page_types[0][topic]=${facet.identifier}`
-  }
 
-  if (cmrParams.investigations) {
-    let index = 0
-    const topics = cmrParams.investigations.map((item) => item.topic)
-
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&investigations[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'investigations') {
-      link = `${link}&investigations[${index}][topic]=${facet.identifier}`
-    }
-  } else if (facetFilterType === 'investigations') {
-    link = `${link}&investigations[0][topic]=${facet.identifier}`
-  }
-
-  if (cmrParams.instruments) {
-    let index = 0
-    const topics = cmrParams.instruments.map((item) => item.topic)
-
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&instruments[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'instruments') {
-      link = `${link}&instruments[${index}][topic]=${facet.identifier}`
-    }
-  } else if (facetFilterType === 'instruments') {
-    link = `${link}&instruments[0][topic]=${facet.identifier}`
-  }
-
-  if (cmrParams.targets) {
-    let index = 0
-    const topics = cmrParams.targets.map((item) => item.topic)
-
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&targets[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'targets') {
-      link = `${link}&targets[${index}][topic]=${facet.identifier}`
-    }
-  } else if (facetFilterType === 'targets') {
-    link = `${link}&targets[0][topic]=${facet.identifier}`
-  }
+    return topics.map((topic, index) => `&${param}[${index}][topic]=${topic}`).join('')
+  }).join('')
 
   if (isAdded) {
     return {
-      remove: link
+      remove: `?${link}`
     }
   }
 
   return {
-    apply: link
+    apply: `?${link}`
   }
 }
 
@@ -1301,87 +1406,3 @@ export const convertPdsFacetDataToAppFacetData = (
 
   return data
 }
-
-const generateFilterSubQuery = (topics: string[], filterName: string) => {
-  let subQueryString = ''
-  topics.forEach((topic, index) => {
-    if (index === 0) {
-      subQueryString = `${subQueryString
-            + filterName
-      }:"${
-        topic
-      }" OR identifier:"${
-        topic
-      }"`
-    } else {
-      subQueryString = `${subQueryString} OR ${
-        filterName
-      }:"${
-        topic
-      }" OR identifier:"${
-        topic
-      }"`
-    }
-  })
-
-  return subQueryString
-}
-
-/**
- * The faceted filter groups: the URL param holding the selections, the Solr
- * field they filter on, and the Solr tag used to exclude a group's own filter
- * when counting that group's facet values. Tags match the Drupal home search
- * URL keys (tar, inv, ins, ptype).
- */
-export const FILTER_GROUPS = [
-  {
-    param: 'page_types',
-    field: 'page_type',
-    tag: 'ptype'
-  },
-  {
-    param: 'investigations',
-    field: 'investigation_ref',
-    tag: 'inv'
-  },
-  {
-    param: 'instruments',
-    field: 'instrument_ref',
-    tag: 'ins'
-  },
-  {
-    param: 'targets',
-    field: 'target_ref',
-    tag: 'tar'
-  }
-] as const
-
-/**
- * Builds one tagged filter query (&fq={!tag=...}...) per selected filter group.
- * Values within a group are OR'd; groups are AND'd by Solr (one fq each).
- * The tag lets the facet-count request exclude a group's own filter
- * (see formatFacetFields), so the other facets narrow to the selection while
- * the selected facet still lists its sibling values.
- */
-export const formatFilterQueries = (cmrParams: PdsCmrParams) => {
-  let formattedFilterQueryString = ''
-
-  FILTER_GROUPS.forEach(({ param, field, tag }) => {
-    const selections = cmrParams[param]
-    if (!selections || selections.length === 0) return
-
-    const subQuery = generateFilterSubQuery(selections.map((item) => item.topic), field)
-    formattedFilterQueryString += `&fq=${encodeURIComponent(`{!tag=${tag}}${subQuery}`)}`
-  })
-
-  return formattedFilterQueryString
-}
-
-/**
- * Builds the facet.field params for the facet-count request. Each field
- * excludes its own group's filter ({!ex=tag}), so its counts reflect every
- * other selected filter and the keyword, but not its own selections.
- */
-export const formatFacetFields = () => FILTER_GROUPS
-  .map(({ field, tag }) => `&facet.field=${encodeURIComponent(`{!ex=${tag}}${field}`)}`)
-  .join('')

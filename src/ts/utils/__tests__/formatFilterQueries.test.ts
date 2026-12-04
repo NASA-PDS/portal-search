@@ -59,26 +59,28 @@ describe('formatFilterQueries', () => {
 })
 
 describe('formatFacetFields', () => {
-  test('requests every facet field, each excluding its own filter tag', () => {
-    expect(decodeParams(formatFacetFields(), 'facet.field')).toEqual([
+  test('with no selections: page type excludes its own tag, the other fields have no excludes', () => {
+    expect(decodeParams(formatFacetFields(params({})), 'facet.field')).toEqual([
       '{!ex=ptype}page_type',
-      '{!ex=inv}investigation_ref',
-      '{!ex=ins}instrument_ref',
-      '{!ex=tar}target_ref'
+      'investigation_ref',
+      'instrument_ref',
+      'target_ref'
     ])
   })
 
-  test('uses the same tags as formatFilterQueries', () => {
-    const allSelected = formatFilterQueries(params({
+  test('only excludes tags that formatFilterQueries uses', () => {
+    const allSelected = params({
       page_types: [{ topic: 'data' }],
       investigations: [{ topic: LRO }],
       instruments: [{ topic: 'urn:nasa:pds:context:instrument:lro.lroc' }],
       targets: [{ topic: MOON }]
-    }))
+    })
 
-    const filterTags = decodeParams(allSelected, 'fq').map((value) => value.match(/^\{!tag=(\w+)\}/)?.[1])
-    const excludeTags = decodeParams(formatFacetFields(), 'facet.field').map((value) => value.match(/^\{!ex=(\w+)\}/)?.[1])
+    const filterTags = decodeParams(formatFilterQueries(allSelected), 'fq')
+      .map((value) => value.match(/^\{!tag=(\w+)\}/)?.[1])
+    const excludeTags = decodeParams(formatFacetFields(allSelected), 'facet.field')
+      .flatMap((value) => value.match(/^\{!ex=([\w,]+)/)?.[1].split(',') ?? [])
 
-    expect(excludeTags).toEqual(filterTags)
+    expect(new Set(excludeTags)).toEqual(new Set(filterTags))
   })
 })
