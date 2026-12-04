@@ -15,9 +15,17 @@ import {
   organizeIdsByRefName,
   mapFilterIdsToName,
   mapPageType,
-  formatFilterQueries
+  formatFilterQueries,
+  formatFacetFields,
+  formatPortalFacetFields,
+  mergeFacetCounts,
+  withSelectedFilters,
+  facetValues,
+  FILTER_GROUPS,
+  SolrFacetResponse
 } from './pds/searchUtils'
 import { IdentifierNameDoc } from '../../types/solrSearchResponse'
+import { SolrIdentifierNameResponse } from '../../types/solrSearchResponseExpected'
 
 const validParameters = [
   'bounding_box',
@@ -115,76 +123,103 @@ export const queryFacetedCollections = async (params: Params): Promise<QueryResu
 
   const pdsData = convertPdsDataToAppData(formattedData)
 
-  let facetCountsUrl = 'https://pds.nasa.gov/services/search/search?q=&qt=keyword&rows=0&facet=on&facet.field=investigation_ref&facet.field=instrument_ref&facet.field=target_ref&facet.field=page_type&wt=json&facet.limit=-1'
-  if (keyword) {
-    facetCountsUrl = facetCountsUrl.replace('q=', `q=${encodeURIComponent(keyword)}`)
-  }
+  // See docs/solr-contract.md. The facet request counts investigations,
+  // instruments and targets against every filter (REQ-9), page type against
+  // every filter but its own (REQ-7), and adds a frozen list for each group with
+  // selections (REQ-10). Portal records are counted by lid, one request per
+  // portal class (REQ-11).
+  const selections = params as PdsCmrParams
+  const solrUrl = 'https://pds.nasa.gov/services/search/search?wt=json&qt=keyword'
+  const facetBaseUrl = `${solrUrl}&rows=0&facet=on&facet.limit=-1&facet.sort=count`
+  const facetKeyword = keyword ? encodeURIComponent(keyword) : ''
+  const facetCountsUrl = `${facetBaseUrl}&q=${facetKeyword}${formatFacetFields(selections)}${formattedQuery}`
 
-  // Facet logic
-  const pdsUrls = [
-    facetCountsUrl,
-    'https://pds.nasa.gov/services/search/search?wt=json&qt=keyword&q=data_class:Investigation&fl=title,identifier&rows=10000',
-    'https://pds.nasa.gov/services/search/search?wt=json&qt=keyword&q=data_class:Instrument&fl=title,identifier&rows=10000',
-    'https://pds.nasa.gov/services/search/search?wt=json&qt=keyword&q=data_class:Target&fl=title,identifier&rows=10000'
-  ]
+  const portalGroups = ['investigations', 'instruments', 'targets'] as const
+  const portalUrls = portalGroups.map((param) => {
+    const { portalClass } = FILTER_GROUPS.find((group) => group.param === param)!
+
+    return `${facetBaseUrl}&q=${facetKeyword}&fq=${encodeURIComponent(`data_class:${portalClass}`)}${formattedQuery}${formatPortalFacetFields(selections, param)}`
+  })
+
+  // Reference data, unfiltered: turns LIDs into display names
+  const nameUrls = ['Investigation', 'Instrument', 'Target'].map((dataClass) => (
+    `${solrUrl}&q=data_class:${dataClass}&fl=title,identifier&rows=10000`
+  ))
+
+  const responses = await Promise.all(
+    [facetCountsUrl, ...portalUrls, ...nameUrls].map(async (url) => {
+      const response = await fetch(url)
+
+      return response.clone().json()
+    })
+  )
 
   const [
-    pdsIdsAndCounts,
-    pdsInvestigationNames,
-    pdsInstrumentNames,
-    pdsTargetNames] = await Promise.all([
-    fetch(pdsUrls[0]),
-    fetch(pdsUrls[1]),
-    fetch(pdsUrls[2]),
-    fetch(pdsUrls[3])
-  ])
-
-  const pdsIdsAndCountsResponse = await pdsIdsAndCounts.clone().json()
-  const pdsInvestigationNamesResponse = await pdsInvestigationNames.clone().json()
-  const pdsInstrumentNamesResponse = await pdsInstrumentNames.clone().json()
-  const pdsTargetNamesResponse = await pdsTargetNames.clone().json()
+    pdsIdsAndCountsResponse,
+    pdsInvestigationPortalsResponse,
+    pdsInstrumentPortalsResponse,
+    pdsTargetPortalsResponse,
+    pdsInvestigationNamesResponse,
+    pdsInstrumentNamesResponse,
+    pdsTargetNamesResponse
+  ] = responses
 
   console.log('pdsIdsAndCountsResponse', pdsIdsAndCountsResponse)
-  console.log('pdsInvestigationNamesResponse', pdsInvestigationNamesResponse)
-  console.log('pdsInstrumentNamesResponse', pdsInstrumentNamesResponse)
-  console.log('pdsTargetNamesResponse', pdsTargetNamesResponse)
 
   const formattedIdsAndCountsData = formatIdentifierNameResults(pdsIdsAndCountsResponse)
-  const formattedInvestigationData = formatIdentifierNameResults(pdsInvestigationNamesResponse)
-  const formattedInstrumentsData = formatIdentifierNameResults(pdsInstrumentNamesResponse)
-  const formattedTargetsData = formatIdentifierNameResults(pdsTargetNamesResponse)
-
   const pageTypeFilterIds: string[] = organizeIdsByRefName(
     formattedIdsAndCountsData,
     'page_type'
   )
-  const investigationFilterIds: string[] = organizeIdsByRefName(
-    formattedIdsAndCountsData,
-    'investigation_ref'
-  )
-  const instrumentFilterIds: string[] = organizeIdsByRefName(
-    formattedIdsAndCountsData,
-    'instrument_ref'
-  )
-  const targetFilterIds: string[] = organizeIdsByRefName(
-    formattedIdsAndCountsData,
-    'target_ref'
-  )
 
-  const investigationNames: IdentifierNameDoc[] = formattedInvestigationData.response.docs
-  const instrumentNames: IdentifierNameDoc[] = formattedInstrumentsData.response.docs
-  const targetNames: IdentifierNameDoc[] = formattedTargetsData.response.docs
+  const namesOf = (response: SolrIdentifierNameResponse): IdentifierNameDoc[] => (
+    formatIdentifierNameResults(response).response.docs
+  )
+  const investigationNames = namesOf(pdsInvestigationNamesResponse)
+  const instrumentNames = namesOf(pdsInstrumentNamesResponse)
+  const targetNames = namesOf(pdsTargetNamesResponse)
 
-  const investigationFilterOptions = mapFilterIdsToName(
-    investigationFilterIds,
-    investigationNames
+  /**
+   * Builds the options of one investigation, instrument or target group.
+   * Counts are *_ref plus portal counts (LIST-7). An open group lists every
+   * counted value (LIST-8); a selected group lists its frozen values, at 0 when
+   * they have no current results (LIST-9). Selected values that Solr no longer
+   * returns are added back so they can still be deselected (LIST-5).
+   */
+  const groupOptions = (
+    param: typeof portalGroups[number],
+    portalsResponse: SolrFacetResponse,
+    names: IdentifierNameDoc[]
+  ) => {
+    const { field } = FILTER_GROUPS.find((group) => group.param === param)!
+    const groupSelections = selections[param]
+
+    const counts = mergeFacetCounts(
+      facetValues(pdsIdsAndCountsResponse, field),
+      facetValues(portalsResponse, 'lid')
+    ) as string[]
+
+    const options = groupSelections?.length
+      ? mapFilterIdsToName(
+        mergeFacetCounts(
+          facetValues(pdsIdsAndCountsResponse, `frozen.${field}`),
+          facetValues(portalsResponse, 'frozen.lid')
+        ) as string[],
+        names,
+        counts
+      )
+      : mapFilterIdsToName(counts, names)
+
+    return withSelectedFilters(options, groupSelections, names)
+  }
+
+  const investigationFilterOptions = groupOptions('investigations', pdsInvestigationPortalsResponse, investigationNames)
+  const instrumentFilterOptions = groupOptions('instruments', pdsInstrumentPortalsResponse, instrumentNames)
+  const targetFilterOptions = groupOptions('targets', pdsTargetPortalsResponse, targetNames)
+  const pageTypeFilterOptions = withSelectedFilters(
+    mapPageType(pageTypeFilterIds),
+    selections.page_types
   )
-  const instrumentFilterOptions = mapFilterIdsToName(
-    instrumentFilterIds,
-    instrumentNames
-  )
-  const targetFilterOptions = mapFilterIdsToName(targetFilterIds, targetNames)
-  const pageTypeFilterOptions = mapPageType(pageTypeFilterIds)
 
   // Provide status / message / headers from the facets query unless collections failed
 
