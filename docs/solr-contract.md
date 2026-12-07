@@ -16,7 +16,11 @@ npx vitest run src/ts/utils/__tests__/solrContract.test.ts
 The intended behaviour comes from
 [portal-wp#119](https://github.com/nasa-pds-engineering-node/portal-wp/issues/119)
 (copied in [search-behavior-expectations.md](search-behavior-expectations.md)): a multi-select facet is
-**frozen** once a value in it is selected, and page type is single-select.
+**frozen** once a value in it is selected.
+
+One deliberate difference from #119: page type is **multi-select**, like the
+other groups (#119 made it single-select). The team chose this after testing,
+for consistency.
 
 ## Changing the logic
 
@@ -41,6 +45,7 @@ this page.
 | Change | Rules |
 |---|---|
 | Frozen facet lists and single-select page type (#119). Portals counted under their own value, so Target Portal lists its targets (Sun) | URL-4, REQ-1, REQ-2, REQ-7, REQ-9..11, LIST-7..10, LINK-1, LINK-3, LINK-5, S-6; Q-1 closed |
+| Page type is multi-select again and follows the same rules as the other groups: counted against every filter, frozen once selected | REQ-1, REQ-7, REQ-9, LIST-8..10, LINK-1, LINK-5 removed; Q-5 closed |
 
 ---
 
@@ -58,7 +63,7 @@ this page.
      │    formatFilterQueries → one tagged fq per selected group  REQ-4..6, 8
      ▼
  1. results request         q + fq + start/rows (+ sort)           REQ-1..3
- 2. facet request           q + fq + counts + frozen lists         REQ-7, 9, 10
+ 2. facet request           q + fq + counts + frozen lists         REQ-9, 10
  3. 3 portal requests       q + fq + data_class:<class>, on lid    REQ-11
  4. 3 name lookups          data_class:Investigation|Instrument|Target
      │
@@ -114,8 +119,9 @@ All requests go to `https://pds.nasa.gov/services/search/search` with
   ```
   1. ?wt=json&qt=keyword&q=<keyword>[&fq=…]&start=<s>&rows=<r>[&sort=title asc]
   2. ?wt=json&qt=keyword&rows=0&facet=on&facet.limit=-1&facet.sort=count&q=<keyword>
-       &facet.field={!ex=ptype}page_type                                     (REQ-7)
-       &facet.field=investigation_ref                                         (REQ-9)
+       &facet.field=page_type                                                 (REQ-9)
+       [&facet.field={!ex=… key=frozen.page_type}page_type]                   (REQ-10)
+       &facet.field=investigation_ref
        [&facet.field={!ex=… key=frozen.investigation_ref}investigation_ref]   (REQ-10)
        &facet.field=instrument_ref
        [&facet.field={!ex=… key=frozen.instrument_ref}instrument_ref]
@@ -144,7 +150,7 @@ All requests go to `https://pds.nasa.gov/services/search/search` with
 
 - **REQ-5:** values within a group are ORed in that one `fq`.
 - **REQ-6:** groups are ANDed (one `fq` each). The `fq`s are always in the order page types, investigations, instruments, targets, whatever the URL order. The results, facet and portal requests get the identical `fq`s.
-- **REQ-7:** page type is counted with **only its own** filter excluded: `{!ex=ptype}page_type`. Its counts are what each page type would return if the user switched to it (page type is single-select, LINK-5).
+- **REQ-7:** each group has a tag, used to exclude its filter from frozen lists (REQ-10). Investigations, instruments and targets also have a portal class (REQ-11):
 
   | Group | URL param | Solr field | Tag | Portal class |
   |---|---|---|---|---|
@@ -154,7 +160,7 @@ All requests go to `https://pds.nasa.gov/services/search/search` with
   | Targets | `targets` | `target_ref` | `tar` | `Target` |
 
 - **REQ-8:** a page type is sent exactly as in the URL (`target portal`). Solr matches it case-insensitively (S-2). Like every group, its `fq` also includes `identifier:"<value>"`, which never matches a page type but is harmless.
-- **REQ-9:** investigations, instruments and targets are always counted against the keyword and **every** filter, their own included (plain `investigation_ref`, no exclude). These are the counts shown (LIST-7).
+- **REQ-9:** every group is always counted against the keyword and **every** filter, its own included (plain `page_type`, `investigation_ref`, …, no exclude). These are the counts shown (LIST-7).
 - **REQ-10:** a group with selections also gets a **frozen list** field: the same field under the key `frozen.<field>`, excluding the group's own tag **and the tags of every group selected after it** (URL-4). So it lists the values the group showed when its first value was picked. Example, investigations selected first, then instruments:
 
   ```
@@ -162,7 +168,7 @@ All requests go to `https://pds.nasa.gov/services/search/search` with
   {!ex=ins key=frozen.instrument_ref}instrument_ref
   ```
 
-  Page type counts as a group in the order. If page type was selected before targets, the frozen Targets list is filtered by it.
+  Page type works the same way. If page type was selected before targets, the frozen Targets list is filtered by it, and the other way round.
 
 - **REQ-11:** portals are counted under their own value. One request per portal class (table in REQ-7) adds an untagged `fq=data_class:<class>` to the same keyword and filters, and facets on `lid`. As in REQ-9 and REQ-10, plain `lid` is counted against every filter, and `{!ex=… key=frozen.lid}lid` (same excludes as REQ-10) is added when the group has selections.
 
@@ -179,10 +185,10 @@ lookups (6–8).
 - **LIST-4:** page type values are passed on as Solr returns them (lowercase, for example `target portal`), with no name lookup.
 - **LIST-5:** a selected value that Solr does not return is still listed, with count `0`, checked, and with its remove link. Solr omits zero-count values (S-1), and a keyword change can drop a value from a frozen list. Without this rule, the filter would stay active with no checkbox to remove it.
 - **LIST-6:** selected values are listed first (by count, then name), then the rest by count.
-- **LIST-7:** the count of an investigation, instrument or target is its `*_ref` count (REQ-9) **plus** its portal count (REQ-11). That is the number of current results that refer to the value **or are** its portal, which is exactly what its filter matches (REQ-4). Example: Sun shows 174, and selecting Sun returns 174 results.
+- **LIST-7:** a page type's count is its `page_type` count (REQ-9). The count of an investigation, instrument or target is its `*_ref` count (REQ-9) **plus** its portal count (REQ-11). That is the number of current results that refer to the value **or are** its portal, which is exactly what its filter matches (REQ-4). Example: Sun shows 174, and selecting Sun returns 174 results.
 - **LIST-8:** a group with **no** selections lists every value with a count of at least 1 (LIST-7). Example: with only Target Portal selected, Targets lists the 1,566 targets of those portals, each at 1.
-- **LIST-9:** a group **with** selections is frozen. It lists the values of its frozen fields (REQ-10 `*_ref` plus REQ-11 `lid`), each with its LIST-7 count, or `0` when no current result has it. Selecting values in later groups changes the counts, not the values (#119).
-- **LIST-10:** page types list every value Solr returns for REQ-7, with those counts.
+- **LIST-9:** a group **with** selections is frozen. It lists the values of its frozen fields (REQ-10, plus the REQ-11 `lid` for portal groups), each with its LIST-7 count, or `0` when no current result has it. Selecting values in later groups changes the counts, not the values (#119). Example: with Target Portal selected, Page Types still lists all 9 page types; Target Portal shows 1,566 and the rest 0.
+- **LIST-10:** page types follow LIST-7 to LIST-9 like the other groups, without portal counts.
 
 ---
 
@@ -190,11 +196,11 @@ lookups (6–8).
 
 Each checkbox carries the URL of the next page (`generateLinks`):
 
-- **LINK-1:** an unselected investigation, instrument or target links to the current selections **plus** itself.
+- **LINK-1:** an unselected value, in any group, page type included, links to the current selections **plus** itself.
 - **LINK-2:** a selected value links to the current selections **minus** itself, with indexes renumbered from 0.
 - **LINK-3:** links contain only the four selection groups, in **selection order** (URL-4). A group that gets its first value is added at the end; a group whose last value is removed is dropped. Links never carry `keyword`, `page_num`, `page_size` or `sort_key`. `setQueryString` adds the keyword back, and the page resets to 1.
 - **LINK-4:** removing the last selection links to `?`, a page with no filters (just the keyword), which gives the same facet lists as a fresh page load.
-- **LINK-5:** page type is single-select. An unselected page type links to the current selections with the page type **replaced** by itself, keeping its place in the selection order. A URL with several page types (typed by hand) still filters by all of them (REQ-5).
+- **LINK-5:** *(removed: page type was single-select. It now follows LINK-1 like every group.)*
 
 Link format: `?&targets[0][topic]=…&investigations[0][topic]=…&page_types[0][topic]=…`
 
@@ -230,7 +236,7 @@ Link format: `?&targets[0][topic]=…&investigations[0][topic]=…&page_types[0]
 | LINK-2 | Moon + Mars selected | Moon links to `?&targets[0][topic]=<mars>` |
 | LINK-3 | `?investigations…&targets…` | links keep investigations before targets |
 | LINK-4 | only Moon selected | Moon links to `?` |
-| LINK-5 | page type data selected | resource links to `?&page_types[0][topic]=resource` |
+| LINK-1 | page type data selected | resource links to `?&page_types[0][topic]=data&page_types[1][topic]=resource` |
 
 ### Live data (to check by hand against the API)
 
@@ -245,15 +251,15 @@ change as data is added, so they are not in the automated tests. Measured
 | CASE-L3 | target Moon, then LRO | 926 | 4 | 50 (frozen) | 14 | 3,638 (frozen) |
 | CASE-L3b | LRO, then target Moon | 926 | 4 | 214 (frozen) | 14 | 1 (frozen) |
 | CASE-L4 | keyword `mars` | 4,732 | 9 | 63 | 369 | 132 |
-| CASE-L5 | keyword `mars` + Target Portal | 10 | 9 | 0 | 0 | 10 |
+| CASE-L5 | keyword `mars` + Target Portal | 10 | 9 (frozen) | 0 | 0 | 10 |
 | CASE-L6 | keyword `mars` + target Mars | 2,548 | 5 | 35 | 240 | 132 (frozen), Mars (2,548) |
 | CASE-L7 | targets Moon + Mars, then LRO | 926 | 4 | 73 (frozen), LRO (926) | 14 | 3,638 (frozen), Mars (0) |
 | CASE-L8 | target Mars, then LRO | 0 | 0 | 40 (frozen), LRO (0) | 0 | 3,638 (frozen), Mars (0) |
-| CASE-L9 | Target Portal | 1,566 | 9 | 0 | 0 | 1,566, Sun (1) |
+| CASE-L9 | Target Portal | 1,566 | 9 (frozen) | 0 | 0 | 1,566, Sun (1) |
 | CASE-L10 | target Sun | 174 | 4, Target Portal (1) | 17 | 122 | Sun (174) |
-| CASE-L11 | Instrument Portal | 919 | 9 | 0 | 919 | 0 |
+| CASE-L11 | Instrument Portal | 919 | 9 (frozen) | 0 | 919 | 0 |
 | CASE-L12 | instrument LOLA | 19 | 5, Instrument Portal (1) | 2 | LOLA (19) | 1 |
-| CASE-L13 | Investigation Portal | 154 | 9 | 154 | 705 | 159 |
+| CASE-L13 | Investigation Portal | 154 | 9 (frozen) | 154 | 705 | 159 |
 | CASE-L14 | investigation LRO | 929 | 4, Investigation Portal (1) | LRO (929) | 14 | 1 |
 | CASE-119-1 | investigation MSL | 187 | 4 | 214 (frozen), MSL (187) | 32 | 1 |
 | CASE-119-2 | + Mars 2020 | 384 | 4 | 214 (frozen), Mars 2020 (197), MSL (187) | 45 | 1 |
@@ -330,6 +336,5 @@ Not yet decided. Each is pinned as it behaves today.
 - **Q-2, more than 21 selections in one group (URL-3).** Raise the `qs` `arrayLimit`, or cap selections?
 - **Q-3, page type labels (LIST-4).** The checklist capitalizes page types for display (`Target Portal`). Should the data carry the label instead?
 - **Q-4, quoting.** Selected values are put inside `"…"` unescaped. A value containing `"` would break its `fq`. No current LID or page type contains one.
-- **Q-5, page type control.** Page type is single-select (LINK-5) but still drawn as checkboxes. Should it use radio buttons?
 
-Closed: **Q-1** (portals in facets), by REQ-11 and LIST-7.
+Closed: **Q-1** (portals in facets), by REQ-11 and LIST-7. **Q-5** (radio buttons for page type), since page type is multi-select again.

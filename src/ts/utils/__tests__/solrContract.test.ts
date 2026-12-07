@@ -237,7 +237,7 @@ describe('Solr logic contract', () => {
           base: SOLR,
           params: [
             ...FACET_BASE, ['q', ''],
-            ['facet.field', '{!ex=ptype}page_type'],
+            ['facet.field', 'page_type'],
             ['facet.field', 'investigation_ref'],
             ['facet.field', 'instrument_ref'],
             ['facet.field', 'target_ref']
@@ -314,12 +314,12 @@ describe('Solr logic contract', () => {
       expect(fqParams(requests[PORTALS.Target])).toEqual(['data_class:Target', ...expected])
     })
 
-    test('REQ-7 page type excludes only its own filter; REQ-9 the other fields are counted against every filter', async () => {
+    test('REQ-9 every group, page type included, is counted against every filter', async () => {
       const { requests } = await loadPage(`?page_types[0][topic]=data&targets[0][topic]=${MOON}`)
 
-      const fields = facetFieldParams(requests[FACETS])
-      expect(fields[0]).toBe('{!ex=ptype}page_type')
-      expect(fields).toEqual(expect.arrayContaining(['investigation_ref', 'instrument_ref', 'target_ref']))
+      expect(facetFieldParams(requests[FACETS])).toEqual(expect.arrayContaining([
+        'page_type', 'investigation_ref', 'instrument_ref', 'target_ref'
+      ]))
     })
 
     test('REQ-8 a page type value is sent exactly as in the URL (Solr matches it case-insensitively)', async () => {
@@ -336,7 +336,7 @@ describe('Solr logic contract', () => {
       )
 
       expect(facetFieldParams(requests[FACETS])).toEqual([
-        '{!ex=ptype}page_type',
+        'page_type',
         'investigation_ref',
         '{!ex=inv,ins key=frozen.investigation_ref}investigation_ref',
         'instrument_ref',
@@ -351,7 +351,7 @@ describe('Solr logic contract', () => {
       )
 
       expect(facetFieldParams(requests[FACETS])).toEqual([
-        '{!ex=ptype}page_type',
+        'page_type',
         'investigation_ref',
         '{!ex=inv key=frozen.investigation_ref}investigation_ref',
         'instrument_ref',
@@ -360,10 +360,13 @@ describe('Solr logic contract', () => {
       ])
     })
 
-    test('REQ-10 page type counts in the order: selected before targets, it filters the frozen Targets list', async () => {
+    test('REQ-10 page type is frozen like the other groups and counts in the selection order', async () => {
       const { requests } = await loadPage(`?page_types[0][topic]=target%20portal&targets[0][topic]=${SUN}`)
 
-      expect(facetFieldParams(requests[FACETS])).toContain('{!ex=tar key=frozen.target_ref}target_ref')
+      expect(facetFieldParams(requests[FACETS])).toEqual(expect.arrayContaining([
+        '{!ex=ptype,tar key=frozen.page_type}page_type',
+        '{!ex=tar key=frozen.target_ref}target_ref'
+      ]))
     })
 
     test('REQ-11 each portal class is counted on lid, with the same keyword, filters and frozen excludes', async () => {
@@ -478,6 +481,15 @@ describe('Solr logic contract', () => {
 
       expect(counted(facet('Targets'))).toEqual(['Moon (925)', 'Mars (0)', 'Venus (0)'])
       expect(counted(facet('Investigations'))).toEqual(['Lunar Reconnaissance Orbiter (925)', 'Mars Reconnaissance Orbiter (0)'])
+    })
+
+    test('LIST-10 a selected page type freezes the Page Types list; the others show 0', async () => {
+      const { facet } = await loadPage('?page_types[0][topic]=target%20portal', {
+        page_type: ['target portal', 1566],
+        'frozen.page_type': ['data', 11961, 'target portal', 1566, 'resource', 1417]
+      })
+
+      expect(counted(facet('PageTypes'))).toEqual(['target portal (1566)', 'data (0)', 'resource (0)'])
     })
 
     test('CASE-P1 (LIST-8) with only Target Portal selected, Targets lists the portals\' targets', async () => {
@@ -597,14 +609,15 @@ describe('Solr logic contract', () => {
       expect(facet('Targets')[0].links).toEqual({ remove: '?' })
     })
 
-    test('LINK-5 page type is single-select: another page type replaces the selected one, in place', async () => {
+    test('LINK-1 page type is multi-select: another page type is added to the selected one', async () => {
       const { facet } = await loadPage(`?page_types[0][topic]=data&targets[0][topic]=${MOON}`, {
-        page_type: ['data', 1407, 'resource', 155]
+        page_type: ['data', 1407],
+        'frozen.page_type': ['data', 1407, 'resource', 155]
       })
 
       const pageTypes = facet('PageTypes')
       expect(pageTypes.find(({ title }) => title === 'resource')!.links).toEqual({
-        apply: `?&page_types[0][topic]=resource&targets[0][topic]=${MOON}`
+        apply: `?&page_types[0][topic]=data&page_types[1][topic]=resource&targets[0][topic]=${MOON}`
       })
 
       expect(pageTypes.find(({ title }) => title === 'data')!.links).toEqual({

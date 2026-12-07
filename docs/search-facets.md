@@ -22,7 +22,7 @@ These follow [portal-wp#119](search-behavior-expectations.md):
 > - A group with **no** selections lists the values that have results.
 > - A group **with** a selection is **frozen**: it keeps the values it showed when its first value was picked. Only the counts change, and values with no results show `(0)`.
 > - Counts are the number of current results with that value, counting a value's own portal page.
-> - Page type is single-select. Its counts are what each page type would return if you switched to it.
+> - Every group works this way, page type included, and every group is multi-select. (#119 made page type single-select; the team chose multi-select for consistency.)
 
 So when you select a value:
 - the **other** open facets narrow to values that appear in the matching products, and
@@ -79,7 +79,7 @@ Example: investigations selected first, then instruments.
 ```
 ?wt=json&qt=keyword&rows=0&facet=on&facet.limit=-1&facet.sort=count
  &q=<keyword>
- &facet.field={!ex=ptype}page_type
+ &facet.field=page_type
  &facet.field=investigation_ref
  &facet.field={!ex=inv,ins key=frozen.investigation_ref}investigation_ref
  &facet.field=instrument_ref

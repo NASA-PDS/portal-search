@@ -12,7 +12,6 @@ import {
   convertPdsDataToAppData,
   convertPdsFacetDataToAppFacetData,
   formatIdentifierNameResults,
-  organizeIdsByRefName,
   mapFilterIdsToName,
   mapPageType,
   formatFilterQueries,
@@ -123,9 +122,8 @@ export const queryFacetedCollections = async (params: Params): Promise<QueryResu
 
   const pdsData = convertPdsDataToAppData(formattedData)
 
-  // See docs/solr-contract.md. The facet request counts investigations,
-  // instruments and targets against every filter (REQ-9), page type against
-  // every filter but its own (REQ-7), and adds a frozen list for each group with
+  // See docs/solr-contract.md. The facet request counts every group against
+  // every filter (REQ-9), and adds a frozen list for each group with
   // selections (REQ-10). Portal records are counted by lid, one request per
   // portal class (REQ-11).
   const selections = params as PdsCmrParams
@@ -165,12 +163,6 @@ export const queryFacetedCollections = async (params: Params): Promise<QueryResu
   ] = responses
 
   console.log('pdsIdsAndCountsResponse', pdsIdsAndCountsResponse)
-
-  const formattedIdsAndCountsData = formatIdentifierNameResults(pdsIdsAndCountsResponse)
-  const pageTypeFilterIds: string[] = organizeIdsByRefName(
-    formattedIdsAndCountsData,
-    'page_type'
-  )
 
   const namesOf = (response: SolrIdentifierNameResponse): IdentifierNameDoc[] => (
     formatIdentifierNameResults(response).response.docs
@@ -216,8 +208,12 @@ export const queryFacetedCollections = async (params: Params): Promise<QueryResu
   const investigationFilterOptions = groupOptions('investigations', pdsInvestigationPortalsResponse, investigationNames)
   const instrumentFilterOptions = groupOptions('instruments', pdsInstrumentPortalsResponse, instrumentNames)
   const targetFilterOptions = groupOptions('targets', pdsTargetPortalsResponse, targetNames)
+  // Page types follow the same rules, without portal counts (LIST-10)
+  const pageTypeCounts = facetValues(pdsIdsAndCountsResponse, 'page_type') as string[]
   const pageTypeFilterOptions = withSelectedFilters(
-    mapPageType(pageTypeFilterIds),
+    selections.page_types?.length
+      ? mapPageType(facetValues(pdsIdsAndCountsResponse, 'frozen.page_type') as string[], pageTypeCounts)
+      : mapPageType(pageTypeCounts),
     selections.page_types
   )
 

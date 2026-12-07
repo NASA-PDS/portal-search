@@ -1154,15 +1154,12 @@ export const formatFilterQueries = (cmrParams: PdsCmrParams) => {
 
 /**
  * Builds the facet.field params for the facet request:
- * - page type excludes only its own filter (REQ-7),
- * - every other field is counted against every filter (REQ-9),
+ * - every field is counted against every filter (REQ-9),
  * - a group with selections also gets its frozen list, under the key
  *   frozen.<field> (REQ-10).
  */
 export const formatFacetFields = (cmrParams: PdsCmrParams) => FILTER_GROUPS
-  .map(({ param, field, tag }) => {
-    if (param === 'page_types') return facetField(`{!ex=${tag}}`, field)
-
+  .map(({ param, field }) => {
     const frozenTags = frozenExcludeTags(cmrParams, param)
     const frozen = frozenTags ? facetField(`{!ex=${frozenTags} key=frozen.${field}}`, field) : ''
 
@@ -1215,7 +1212,7 @@ export const mergeFacetCounts = (...lists: (string | number)[][]) => {
 /**
  * Builds the link a facet checkbox follows (section 4 of solr-contract.md).
  * Groups keep their selection order (LINK-3); a group getting its first value
- * goes last. Page type is single-select (LINK-5).
+ * goes last.
  */
 const generateLinks = (
   facetFilterType: FilterGroupParam,
@@ -1230,13 +1227,9 @@ const generateLinks = (
     let topics = (cmrParams[param] ?? []).map((item) => item.topic)
 
     if (param === facetFilterType) {
-      if (isAdded) {
-        topics = topics.filter((topic) => topic !== facet.identifier)
-      } else if (param === 'page_types') {
-        topics = [facet.identifier]
-      } else {
-        topics = [...topics, facet.identifier]
-      }
+      topics = isAdded
+        ? topics.filter((topic) => topic !== facet.identifier)
+        : [...topics, facet.identifier]
     }
 
     return topics.map((topic, index) => `&${param}[${index}][topic]=${topic}`).join('')

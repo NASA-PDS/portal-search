@@ -59,9 +59,9 @@ describe('formatFilterQueries', () => {
 })
 
 describe('formatFacetFields', () => {
-  test('with no selections: page type excludes its own tag, the other fields have no excludes', () => {
+  test('with no selections: every field is counted with no excludes', () => {
     expect(decodeParams(formatFacetFields(params({})), 'facet.field')).toEqual([
-      '{!ex=ptype}page_type',
+      'page_type',
       'investigation_ref',
       'instrument_ref',
       'target_ref'
