@@ -246,12 +246,24 @@ export const organizeIdsByRefName = (
   return []
 }
 
+interface FilterOption {
+    name: string;
+    identifier: string;
+    count: string;
+}
+
+// Most hits first; equal counts fall back to the display name so the order is stable
+const sortByCountThenName = (filters: FilterOption[]) => filters.sort(
+  (left, right) => (Number(right.count) - Number(left.count))
+    || left.name.localeCompare(right.name)
+)
+
 export const mapFilterIdsToName = (
   ids: string[],
   names: IdentifierNameDoc[],
   searchResultFacets?: (number | string)[]
 ) => {
-  const filtersMap: { name: string; identifier: string, count: string }[] = []
+  const filtersMap: FilterOption[] = []
 
   ids.forEach((id, index) => {
     if (index % 2 === 0) {
@@ -284,11 +296,45 @@ export const mapFilterIdsToName = (
     }
   })
 
-  return filtersMap
+  return sortByCountThenName(filtersMap)
+}
+
+/**
+ * Solr's keyword handler leaves out facet values with zero hits, so a selected
+ * value drops out of its facet once the other filters exclude it (e.g. targets
+ * Mars + investigation LRO). Keeps every selected value listed, at a count of 0
+ * when Solr didn't return it, so its checkbox and remove link stay visible.
+ * Selected values are listed first so they aren't lost in long lists.
+ */
+export const withSelectedFilters = (
+  options: FilterOption[],
+  selections: { topic: string }[] | undefined,
+  names?: IdentifierNameDoc[]
+): FilterOption[] => {
+  if (!selections || selections.length === 0) return options
+
+  const topics = selections.map(({ topic }) => topic)
+
+  const missing = topics
+    .filter((topic) => !options.some((option) => option.identifier === topic))
+    .map((topic) => {
+      const nameDoc = names?.find((name) => name.identifier[0] === topic.split('::')[0])
+
+      return {
+        name: nameDoc?.title?.[0] ?? topic,
+        identifier: topic,
+        count: '0'
+      }
+    })
+
+  const selected = options.filter((option) => topics.includes(option.identifier))
+  const unselected = options.filter((option) => !topics.includes(option.identifier))
+
+  return [...sortByCountThenName([...selected, ...missing]), ...unselected]
 }
 
 export const mapPageType = (ids: string[], searchResultFacets?: (number | string)[]) => {
-  const filtersMap: { name: string; identifier: string, count: string }[] = []
+  const filtersMap: FilterOption[] = []
   ids.forEach((id, index) => {
     if (index % 2 === 0) {
       let count = ids[index + 1]
@@ -310,7 +356,7 @@ export const mapPageType = (ids: string[], searchResultFacets?: (number | string
     }
   })
 
-  return filtersMap
+  return sortByCountThenName(filtersMap)
 }
 
 const getDocType = (doc: SearchResultDoc) => {
@@ -994,12 +1040,6 @@ export const convertPdsDataToAppData = (pdsData: SolrSearchResponse) => {
   return data
 }
 
-interface FilterOption {
-    name: string;
-    identifier: string;
-    count: string;
-}
-
 interface PdsChild {
   title: string;
   type: string;
@@ -1017,94 +1057,192 @@ const checkIfAdded = (filterOption: FilterOption, topics: string[]) => {
   return isAdded
 }
 
+/**
+ * The faceted filter groups: the URL param holding the selections, the Solr
+ * field they filter on, the Solr tag used to exclude a group's filter while
+ * counting, and the data_class of the group's portal records (REQ-11). Tags
+ * match the Drupal home search URL keys (tar, inv, ins, ptype).
+ * See docs/solr-contract.md.
+ */
+export const FILTER_GROUPS = [
+  {
+    param: 'page_types',
+    field: 'page_type',
+    tag: 'ptype',
+    portalClass: null
+  },
+  {
+    param: 'investigations',
+    field: 'investigation_ref',
+    tag: 'inv',
+    portalClass: 'Investigation'
+  },
+  {
+    param: 'instruments',
+    field: 'instrument_ref',
+    tag: 'ins',
+    portalClass: 'Instrument'
+  },
+  {
+    param: 'targets',
+    field: 'target_ref',
+    tag: 'tar',
+    portalClass: 'Target'
+  }
+] as const
+
+export type FilterGroupParam = typeof FILTER_GROUPS[number]['param']
+
+const hasSelections = (cmrParams: PdsCmrParams, param: FilterGroupParam) => {
+  const selections = cmrParams[param]
+
+  return Array.isArray(selections) && selections.length > 0
+}
+
+/**
+ * The groups with selections, in the order they appear in the URL: the order
+ * in which the user first picked a value in each group (URL-4).
+ */
+export const selectionOrder = (cmrParams: PdsCmrParams): FilterGroupParam[] => {
+  const params: string[] = FILTER_GROUPS.map(({ param }) => param)
+
+  return Object.keys(cmrParams)
+    .filter((key): key is FilterGroupParam => params.includes(key))
+    .filter((param) => hasSelections(cmrParams, param))
+}
+
+/**
+ * The tags a frozen list excludes: the group's own, and those of every group
+ * selected after it (REQ-10). Undefined when the group has no selections.
+ */
+const frozenExcludeTags = (cmrParams: PdsCmrParams, param: FilterGroupParam) => {
+  const order = selectionOrder(cmrParams)
+  const position = order.indexOf(param)
+  if (position === -1) return undefined
+
+  return order
+    .slice(position)
+    .map((selected) => FILTER_GROUPS.find((group) => group.param === selected)!.tag)
+    .join(',')
+}
+
+const facetField = (localParams: string, field: string) => `&facet.field=${encodeURIComponent(`${localParams}${field}`)}`
+
+const generateFilterSubQuery = (topics: string[], filterName: string) => topics
+  .map((topic) => `${filterName}:"${topic}" OR identifier:"${topic}"`)
+  .join(' OR ')
+
+/**
+ * Builds one tagged filter query (&fq={!tag=...}...) per selected filter group.
+ * Values within a group are OR'd; groups are AND'd by Solr (one fq each).
+ * The tags let the facet requests leave a group's filter out (see
+ * formatFacetFields).
+ */
+export const formatFilterQueries = (cmrParams: PdsCmrParams) => {
+  let formattedFilterQueryString = ''
+
+  FILTER_GROUPS.forEach(({ param, field, tag }) => {
+    const selections = cmrParams[param]
+    if (!selections || selections.length === 0) return
+
+    const subQuery = generateFilterSubQuery(selections.map((item) => item.topic), field)
+    formattedFilterQueryString += `&fq=${encodeURIComponent(`{!tag=${tag}}${subQuery}`)}`
+  })
+
+  return formattedFilterQueryString
+}
+
+/**
+ * Builds the facet.field params for the facet request:
+ * - every field is counted against every filter (REQ-9),
+ * - a group with selections also gets its frozen list, under the key
+ *   frozen.<field> (REQ-10).
+ */
+export const formatFacetFields = (cmrParams: PdsCmrParams) => FILTER_GROUPS
+  .map(({ param, field }) => {
+    const frozenTags = frozenExcludeTags(cmrParams, param)
+    const frozen = frozenTags ? facetField(`{!ex=${frozenTags} key=frozen.${field}}`, field) : ''
+
+    return `${facetField('', field)}${frozen}`
+  })
+  .join('')
+
+/**
+ * Builds the facet.field params for one portal request: portals counted by
+ * lid against every filter, plus the frozen list when the group has
+ * selections (REQ-11).
+ */
+export const formatPortalFacetFields = (cmrParams: PdsCmrParams, param: FilterGroupParam) => {
+  const frozenTags = frozenExcludeTags(cmrParams, param)
+  const frozen = frozenTags ? facetField(`{!ex=${frozenTags} key=frozen.lid}`, 'lid') : ''
+
+  return `${facetField('', 'lid')}${frozen}`
+}
+
+export interface SolrFacetResponse {
+  facet_counts?: {
+    facet_fields?: Record<string, (string | number)[]>
+  }
+}
+
+/**
+ * One facet list ([value, count, …]) from a Solr response, by field name or
+ * key. Empty when Solr didn't return it.
+ */
+export const facetValues = (response: SolrFacetResponse, name: string) => response
+  .facet_counts?.facet_fields?.[name] ?? []
+
+/**
+ * Adds Solr facet lists ([value, count, value, count, …]) together, value by
+ * value. Used to add portal counts to *_ref counts (LIST-7).
+ */
+export const mergeFacetCounts = (...lists: (string | number)[][]) => {
+  const counts = new Map<string, number>()
+
+  lists.forEach((list) => {
+    for (let index = 0; index < list.length; index += 2) {
+      const value = String(list[index])
+      counts.set(value, (counts.get(value) ?? 0) + Number(list[index + 1]))
+    }
+  })
+
+  return Array.from(counts).flat()
+}
+
+/**
+ * Builds the link a facet checkbox follows (section 4 of solr-contract.md).
+ * Groups keep their selection order (LINK-3); a group getting its first value
+ * goes last.
+ */
 const generateLinks = (
-  facetFilterType: string,
+  facetFilterType: FilterGroupParam,
   cmrParams: PdsCmrParams,
   facet: FilterOption,
   isAdded: boolean
 ) => {
-  let link = '?'
+  const groups = selectionOrder(cmrParams)
+  if (!groups.includes(facetFilterType)) groups.push(facetFilterType)
 
-  if (cmrParams.page_types) {
-    let index = 0
-    const topics = cmrParams.page_types.map((item) => item.topic)
+  const link = groups.map((param) => {
+    let topics = (cmrParams[param] ?? []).map((item) => item.topic)
 
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&page_types[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'page_types') {
-      link = `${link}&page_types[${index}][topic]=${facet.identifier}`
+    if (param === facetFilterType) {
+      topics = isAdded
+        ? topics.filter((topic) => topic !== facet.identifier)
+        : [...topics, facet.identifier]
     }
-  } else if (facetFilterType === 'page_types') {
-    link = `${link}&page_types[0][topic]=${facet.identifier}`
-  }
 
-  if (cmrParams.investigations) {
-    let index = 0
-    const topics = cmrParams.investigations.map((item) => item.topic)
-
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&investigations[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'investigations') {
-      link = `${link}&investigations[${index}][topic]=${facet.identifier}`
-    }
-  } else if (facetFilterType === 'investigations') {
-    link = `${link}&investigations[0][topic]=${facet.identifier}`
-  }
-
-  if (cmrParams.instruments) {
-    let index = 0
-    const topics = cmrParams.instruments.map((item) => item.topic)
-
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&instruments[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'instruments') {
-      link = `${link}&instruments[${index}][topic]=${facet.identifier}`
-    }
-  } else if (facetFilterType === 'instruments') {
-    link = `${link}&instruments[0][topic]=${facet.identifier}`
-  }
-
-  if (cmrParams.targets) {
-    let index = 0
-    const topics = cmrParams.targets.map((item) => item.topic)
-
-    topics.forEach((topic) => {
-      if (!isAdded || topic !== facet.identifier) {
-        link += `&targets[${index}][topic]=${topic}`
-        index += 1
-      }
-    })
-
-    if (!isAdded && facetFilterType === 'targets') {
-      link = `${link}&targets[${index}][topic]=${facet.identifier}`
-    }
-  } else if (facetFilterType === 'targets') {
-    link = `${link}&targets[0][topic]=${facet.identifier}`
-  }
+    return topics.map((topic, index) => `&${param}[${index}][topic]=${topic}`).join('')
+  }).join('')
 
   if (isAdded) {
     return {
-      remove: link
+      remove: `?${link}`
     }
   }
 
   return {
-    apply: link
+    apply: `?${link}`
   }
 }
 
@@ -1260,58 +1398,4 @@ export const convertPdsFacetDataToAppFacetData = (
   }
 
   return data
-}
-
-const generateFilterSubQuery = (topics: string[], filterName: string) => {
-  let subQueryString = ''
-  topics.forEach((topic, index) => {
-    if (index === 0) {
-      subQueryString = `${subQueryString
-            + filterName
-      }:"${
-        topic
-      }" OR identifier:"${
-        topic
-      }"`
-    } else {
-      subQueryString = `${subQueryString} OR ${
-        filterName
-      }:"${
-        topic
-      }" OR identifier:"${
-        topic
-      }"`
-    }
-  })
-
-  return subQueryString
-}
-
-export const formatFilterQueries = (cmrParams: PdsCmrParams) => {
-  let formattedFilterQueryString = ''
-  if (cmrParams.page_types) {
-    formattedFilterQueryString = `${formattedFilterQueryString}&fq=`
-    const subQuery = generateFilterSubQuery(cmrParams.page_types.map((item) => item.topic), 'page_type')
-    formattedFilterQueryString += subQuery
-  }
-
-  if (cmrParams.investigations) {
-    formattedFilterQueryString = `${formattedFilterQueryString}&fq=`
-    const subQuery = generateFilterSubQuery(cmrParams.investigations.map((item) => item.topic), 'investigation_ref')
-    formattedFilterQueryString += subQuery
-  }
-
-  if (cmrParams.instruments) {
-    formattedFilterQueryString = `${formattedFilterQueryString}&fq=`
-    const subQuery = generateFilterSubQuery(cmrParams.instruments.map((item) => item.topic), 'instrument_ref')
-    formattedFilterQueryString += subQuery
-  }
-
-  if (cmrParams.targets) {
-    formattedFilterQueryString = `${formattedFilterQueryString}&fq=`
-    const subQuery = generateFilterSubQuery(cmrParams.targets.map((item) => item.topic), 'target_ref')
-    formattedFilterQueryString += subQuery
-  }
-
-  return formattedFilterQueryString
 }
